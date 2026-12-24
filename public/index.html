@@ -1,0 +1,6 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Каон-шоп</title>
+<style>body{margin:0;background:#09090b;color:#f4f4f6;font:16px system-ui;display:grid;place-items:center;min-height:100vh}main{max-width:340px;padding:24px;display:flex;flex-direction:column;gap:12px}input,button{font:inherit;padding:14px;border-radius:14px;border:1px solid #333;background:#16161a;color:#fff}button{background:#6c63ff;border:0;font-weight:700}a{color:#a99fff}</style>
+<main><h2>Подключение бота</h2><p>Только для владельца. Токен из @BotFather вставляй здесь, в чат его не кидай.</p>
+<input id="c" placeholder="Код админа" autocomplete="off"><input id="t" type="password" placeholder="Токен бота" autocomplete="off"><button id="b">Подключить</button><p id="r"></p></main>
+<script>b.onclick=async()=>{r.textContent='Подключаю...';try{const x=await fetch('/api/setup',{method:'POST',body:JSON.stringify({code:c.value.trim(),token:t.value.trim()})}).then(a=>a.json());
+if(x.error){r.textContent=x.error;return}t.value='';r.textContent='Готово! Бот @'+x.bot+' работает. Напиши ему /admin и свой код.'}catch(e){r.textContent='Ошибка связи'}}</script></html>
