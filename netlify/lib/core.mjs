@@ -86,23 +86,134 @@ export function createShop(store, env) {
   const setBadge = (u, id, k) => patch(u, id, { badge: BADGES[k] ? k : '' });
   const approve = (u, id) => patch(u, id, { status: 'ok' });
 
+  // ---------- orders and payment ----------
+  // o.pay: 'new' (not paid) -> 'check' (receipt sent) -> 'paid'
+  const getOrder = async (id) => (/^[a-f0-9]{8}$/.test(id) && (await get('order/' + id))) || fail('Заказ не найден');
+  const myOrder = async (u, id) => { const o = await getOrder(id); if (o.tgId !== u.tgId && !(await isAdmin(u.tgId))) fail('Это не твой заказ'); return o; };
+  const save = async (o) => { await put('order/' + o.id, o); return o; };
+  const line = (o) => `<b>${esc(o.name)}</b> — ${o.price} ₴ (№${o.id})\nОт @${esc(o.user)}, кому ${esc(o.to)}`;
+
+  async function cryptoApi(method, body, token) {
+    token = token || env('CRYPTO_TOKEN') || (await config()).cryptoToken;
+    if (!token) fail('Оплата криптой пока не подключена');
+    let j;
+    try {
+      const r = await fetch(`https://pay.crypt.bot/api/${method}`, { method: 'POST', headers: { 'content-type': 'application/json', 'Crypto-Pay-API-Token': token }, body: JSON.stringify(body || {}) });
+      j = await r.json();
+    } catch { fail('CryptoBot не отвечает, попробуй позже'); }
+    if (!j.ok) { console.log('crypto', method, JSON.stringify(j.error)); fail('CryptoBot отклонил запрос'); }
+    return j.result;
+  }
+
   async function order(u, id, to) {
     const p = await product(id);
     to = String(to || '').trim();
     if (p.status !== 'ok' || p.owner === u.tgId) fail('Этот товар купить нельзя');
     if (!/^@[A-Za-z0-9_]{4,32}$/.test(to)) fail('Впиши @username получателя');
-    const o = { id: rid(4), tgId: u.tgId, user: u.username, name: p.name, price: price(p), to, done: false, created: Date.now() };
-    await put('order/' + o.id, o);
-    await tellAdmin(`🧾 Новый заказ: <b>${esc(o.name)}</b> — ${o.price} ₴\nОт @${esc(o.user)}, кому ${esc(o.to)}`, [[btn('✅ Выполнен', 'done:' + o.id, 'success')]]);
+    if ((await all('order/')).filter((o) => o.tgId === u.tgId && !o.done && (o.pay || 'new') === 'new').length >= 5) fail('Сначала оплати или отмени прошлые заказы');
+    const o = await save({ id: rid(4), tgId: u.tgId, user: u.username, name: p.name, price: price(p), to, pay: 'new', done: false, created: Date.now() });
+    await tellAdmin(`🧾 Новый заказ (ещё не оплачен)\n${line(o)}`);
     return o;
+  }
+
+  async function sendReceipt(u, id, bytes, fileId) {
+    const o = await getOrder(id);
+    if (o.tgId !== u.tgId) fail('Это не твой заказ');
+    if (o.pay === 'paid') fail('Заказ уже оплачен');
+    if (!(await config()).card) fail('Оплата картой пока не подключена');
+    if (!bytes?.byteLength || bytes.byteLength > 900_000) fail('Приложи фото чека');
+    await store.set('receipt/' + o.id, bytes);
+    await save({ ...o, pay: 'check', method: 'card' });
+    const c = await config();
+    if (!c.adminId) return;
+    const caption = `💳 Чек на проверку\n${line(o)}\n\n⚠️ Скрин можно подделать: сначала проверь приход в банке.`;
+    const rows = [[btn('✅ Деньги пришли', 'paid:' + o.id, 'success')], [btn('❌ Не пришли', 'reject:' + o.id, 'danger')]];
+    let photo = fileId;
+    if (!photo) {
+      photo = new FormData();
+      photo.set('chat_id', String(c.adminId)); photo.set('caption', caption); photo.set('parse_mode', 'HTML');
+      photo.set('reply_markup', JSON.stringify({ inline_keyboard: rows }));
+      photo.set('photo', new Blob([bytes], { type: 'image/jpeg' }), 'check.jpg');
+      if (await tg('sendPhoto', photo)) return;
+    } else if (await tg('sendPhoto', { chat_id: c.adminId, photo, caption, parse_mode: 'HTML', reply_markup: { inline_keyboard: rows } })) return;
+    await send(c.adminId, caption, rows);
+  }
+  async function receiptData(u, id) {
+    await myOrder(u, id);
+    const data = await store.get('receipt/' + id, { type: 'arrayBuffer' });
+    return data ? 'data:image/jpeg;base64,' + Buffer.from(data).toString('base64') : fail('Чека нет');
+  }
+
+  async function markPaid(o) {
+    await save({ ...o, pay: 'paid' });
+    await send(o.tgId, `💰 Оплата за «${esc(o.name)}» получена. Скоро выполним.`);
+    await tellAdmin(`💰 Оплачено (${o.method === 'crypto' ? 'крипта' : 'карта'})\n${line(o)}`, [[btn('✅ Выполнен', 'done:' + o.id, 'success')]]);
+  }
+  async function confirmPay(u, id) {
+    await needAdmin(u);
+    const o = await getOrder(id);
+    if (o.pay !== 'paid') await markPaid(o);
+  }
+  async function rejectPay(u, id) {
+    await needAdmin(u);
+    const o = await getOrder(id);
+    if (o.pay !== 'check') return;
+    await save({ ...o, pay: 'new' });
+    await store.delete('receipt/' + id);
+    await send(o.tgId, `❌ Оплата за «${esc(o.name)}» не найдена. Проверь перевод и пришли чек ещё раз или напиши в поддержку.`);
+  }
+
+  async function cryptoPay(u, id) {
+    const o = await getOrder(id);
+    if (o.tgId !== u.tgId) fail('Это не твой заказ');
+    if (o.pay === 'paid') fail('Заказ уже оплачен');
+    if (o.payUrl && o.payUntil > Date.now()) return o.payUrl;
+    const inv = await cryptoApi('createInvoice', { currency_type: 'fiat', fiat: 'UAH', amount: String(o.price), description: `Каон-шоп: ${o.name}, заказ №${o.id}`, payload: o.id, expires_in: 3600 });
+    const invoices = [...(o.invoices || []), inv.invoice_id].slice(-5);
+    await save({ ...o, invoices, payUrl: inv.bot_invoice_url, payUntil: Date.now() + 55 * 60e3 });
+    return inv.bot_invoice_url;
+  }
+  // Asks CryptoBot about unpaid crypto invoices; no webhook needed.
+  async function refreshPayments(u) {
+    if (!u) return;
+    const admin = await isAdmin(u.tgId);
+    const open = (await all('order/')).filter((o) => o.invoices?.length && o.pay !== 'paid' && (admin || o.tgId === u.tgId) && Date.now() - o.created < 3 * 864e5).slice(0, 20);
+    if (!open.length) return;
+    try {
+      const r = await cryptoApi('getInvoices', { invoice_ids: open.flatMap((o) => o.invoices).join(','), count: 100 });
+      const paid = new Set((r.items || []).filter((i) => i.status === 'paid').map((i) => i.invoice_id));
+      for (const o of open) if (o.invoices.some((i) => paid.has(i))) {
+        const now = await getOrder(o.id);
+        if (now.pay !== 'paid') await markPaid({ ...now, method: 'crypto' });
+      }
+    } catch (e) { if (!(e instanceof Fail)) throw e; }
+  }
+  async function cancel(u, id) {
+    await myOrder(u, id);
+    await refreshPayments(u);
+    const o = await getOrder(id);
+    if ((o.pay || 'new') !== 'new' || o.done) fail('Этот заказ уже нельзя отменить');
+    for (const i of o.invoices || []) await cryptoApi('deleteInvoice', { invoice_id: i }).catch(() => {});
+    await store.delete('order/' + id);
   }
   async function done(u, id) {
     await needAdmin(u);
-    const o = (await get('order/' + id)) || fail('Заказ не найден');
+    const o = await getOrder(id);
     if (o.done) return;
-    await put('order/' + id, { ...o, done: true });
+    if (o.pay !== 'paid') fail('Сначала подтверди оплату');
+    await save({ ...o, done: true });
     await send(o.tgId, `✅ Заказ «${esc(o.name)}» выполнен.`);
   }
+  async function setCard(u, number, holder) {
+    await needAdmin(u);
+    const card = String(number || '').replace(/[\s-]/g, '');
+    if (card) {
+      const sum = [...card].reverse().reduce((t, ch, i) => { const d = +ch * (i % 2 ? 2 : 1); return t + (d > 9 ? d - 9 : d); }, 0);
+      if (!/^\d{16}$/.test(card) || sum % 10) fail('Проверь номер карты: 16 цифр без ошибок');
+    }
+    await put('config', { ...(await config()), card, holder: String(holder || '').trim().slice(0, 40) });
+  }
+
   async function ticket(u, kind, text) {
     text = String(text || '').trim().slice(0, 600);
     if (!text) fail('Напиши текст');
@@ -125,8 +236,9 @@ export function createShop(store, env) {
     const mine = (x) => admin || x.tgId === u.tgId;
     return {
       me: u ? u.username : null, admin, bot: c.bot || '',
+      pay: u ? { card: c.card || '', holder: c.holder || '', crypto: !!(env('CRYPTO_TOKEN') || c.cryptoToken) } : null,
       products: products.filter((p) => p.status === 'ok' || admin || (u && p.owner === u.tgId)).map(({ owner, fileId, ...p }) => ({ ...p, byAdmin: owner === c.adminId, mine: !!u && owner === u.tgId })),
-      orders: orders.filter(mine).map(({ tgId, ...o }) => ({ ...o, mine: tgId === u.tgId })),
+      orders: orders.filter(mine).map(({ tgId, invoices, payUrl, payUntil, ...o }) => ({ ...o, pay: o.pay || 'new', mine: tgId === u.tgId })),
       tickets: tickets.filter(mine).map(({ tgId, ...t }) => ({ ...t, mine: tgId === u.tgId })),
     };
   }
@@ -187,5 +299,5 @@ export function createShop(store, env) {
     return { token: await session(user) };
   }
 
-  return { store, env, get, put, all, config, isAdmin, tg, btn, send, product, savePhoto, saveProduct, delProduct, setOff, setPin, setBadge, approve, order, done, ticket, reply, listFor, auth, register, issueCode, verify, login, same, sha, rid };
+  return { store, env, get, put, all, config, isAdmin, tg, btn, send, product, savePhoto, saveProduct, delProduct, setOff, setPin, setBadge, approve, order, done, sendReceipt, receiptData, confirmPay, rejectPay, cryptoPay, cryptoApi, refreshPayments, cancel, setCard, ticket, reply, listFor, auth, register, issueCode, verify, login, same, sha, rid };
 }

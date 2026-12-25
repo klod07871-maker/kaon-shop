@@ -25,6 +25,12 @@ export async function handle(req, shop, site) {
     if (path === '/api/setup') {
       const real = shop.env('ADMIN_CODE') || '';
       if (!real || !shop.same(shop.sha(String(d.code)), shop.sha(real))) throw new Fail('Неверный код админа');
+      if (d.crypto) {
+        const crypto = String(d.crypto).trim();
+        await shop.cryptoApi('getMe', {}, crypto);
+        await shop.put('config', { ...c, cryptoToken: crypto });
+        return json({ crypto: true });
+      }
       const token = String(d.token || '');
       if (!/^\d+:[\w-]{30,}$/.test(token)) throw new Fail('Это не похоже на токен');
       const me = await shop.tg('getMe', {}, token);
@@ -41,23 +47,31 @@ export async function handle(req, shop, site) {
     if (a === 'register') return json(await shop.register(d.username, d.password));
     if (a === 'verify') return json(await shop.verify(d.username, d.requestId, d.code));
     if (a === 'login') return json(await shop.login(d.username, d.password));
-    if (a === 'sync') return json(await shop.listFor(u));
+    if (a === 'sync') { await shop.refreshPayments(u); return json(await shop.listFor(u)); }
     if (!u) throw new Fail('Сначала войди');
+    const m = /^data:image\/jpeg;base64,(.+)$/.exec(d.image || '');
+    const bytes = m ? new Uint8Array(Buffer.from(m[1], 'base64')).buffer : null;
+    let extra = {};
     if (a === 'save') {
-      const m = /^data:image\/jpeg;base64,(.+)$/.exec(d.image || '');
-      const bytes = m ? new Uint8Array(Buffer.from(m[1], 'base64')).buffer : null;
       await shop.saveProduct(u, { id: d.id, type: d.type, name: d.name, price: d.price, desc: d.desc, photoBytes: bytes });
     } else if (a === 'del') await shop.delProduct(u, d.id);
     else if (a === 'off') await shop.setOff(u, d.id, d.value);
     else if (a === 'pin') await shop.setPin(u, d.id, d.value);
     else if (a === 'badge') await shop.setBadge(u, d.id, d.value);
     else if (a === 'approve') await shop.approve(u, d.id);
-    else if (a === 'order') await shop.order(u, d.id, d.to);
+    else if (a === 'order') extra = { orderId: (await shop.order(u, d.id, d.to)).id };
+    else if (a === 'receipt') await shop.sendReceipt(u, d.id, bytes);
+    else if (a === 'getreceipt') return json({ image: await shop.receiptData(u, d.id) });
+    else if (a === 'paid') await shop.confirmPay(u, d.id);
+    else if (a === 'reject') await shop.rejectPay(u, d.id);
+    else if (a === 'crypto') extra = { payUrl: await shop.cryptoPay(u, d.id) };
+    else if (a === 'cancel') await shop.cancel(u, d.id);
+    else if (a === 'setcard') await shop.setCard(u, d.card, d.holder);
     else if (a === 'done') await shop.done(u, d.id);
     else if (a === 'ticket') await shop.ticket(u, d.kind, d.text);
     else if (a === 'reply') await shop.reply(u, d.id, d.text);
     else throw new Fail('Неизвестное действие');
-    return json(await shop.listFor(u));
+    return json({ ...(await shop.listFor(u)), ...extra });
   } catch (e) {
     if (!(e instanceof Fail)) console.log(e);
     // Telegram must get 200, otherwise it resends the same update forever.

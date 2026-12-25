@@ -15,7 +15,7 @@ export function createBot(shop, site) {
     if (await shop.isAdmin(u.tgId)) {
       rows.length = 0;
       rows.push([btn('➕ Выставить товар', 'add', 'success')], [btn('🛠 Мои товары', 'goods', 'primary'), btn('🧾 Заказы', 'orders', 'primary')],
-        [btn('✉️ Обращения', 'tickets'), btn('🕓 На проверке', 'review')], [btn('🛍 Витрина', 'cat'), btn('🔑 Код в приложение', 'code', 'success')]);
+        [btn('✉️ Обращения', 'tickets'), btn('🕓 На проверке', 'review')], [btn('💳 Реквизиты', 'card', 'primary')], [btn('🛍 Витрина', 'cat'), btn('🔑 Код в приложение', 'code', 'success')]);
     }
     await send(chat, '<b>Каон-шоп</b>\nPremium, звёзды, подарки и боты.', rows);
   }
@@ -45,6 +45,15 @@ export function createBot(shop, site) {
     const sent = await tg('sendPhoto', { ...extra, photo: p.fileId || `${site}/api/photo/${p.photo}` });
     if (!sent) await send(chat, text, rows);
     else if (!p.fileId) await put('product/' + id, { ...p, fileId: sent.photo.at(-1).file_id });
+  }
+
+  async function payMenu(chat, o) {
+    const c = await shop.config(), rows = [];
+    if (c.card) rows.push([btn('💳 Картой', 'pc:' + o.id, 'primary')]);
+    if (shop.env('CRYPTO_TOKEN') || c.cryptoToken) rows.push([btn('🪙 Криптой (CryptoBot)', 'pk:' + o.id, 'success')]);
+    const has = rows.length;
+    rows.push([btn('✖️ Отменить заказ', 'cancel:' + o.id, 'danger')], back);
+    await send(chat, `🧾 Заказ №${o.id}: <b>${esc(o.name)}</b> — ${o.price} ₴\n${has ? 'Как оплатишь?' : 'Оплата ещё не настроена, админ напишет.'}`, rows);
   }
 
   async function photoBytes(sizes) {
@@ -77,8 +86,16 @@ export function createBot(shop, site) {
       await setState(chat, { ...s, field: next, data: d });
       return send(chat, ASK[next], [[btn('✖️ Отмена', 'menu', 'danger')]]);
     }
+    if (s.step === 'receipt') {
+      if (!msg.photo) return send(chat, 'Пришли скрин чека как фото.', [[btn('✖️ Отмена', 'menu', 'danger')]]);
+      const { bytes, fileId } = await photoBytes(msg.photo);
+      await shop.sendReceipt(u, s.id, bytes, fileId);
+      await setState(chat, null);
+      return send(chat, '🕓 Чек отправлен. Напишу, когда оплату подтвердят.', [back]);
+    }
     if (!text) return send(chat, 'Нужен текст.');
-    if (s.step === 'buy') { const o = await shop.order(u, s.id, text); await setState(chat, null); return send(chat, `🧾 Заказ №${o.id} оформлен на ${o.price} ₴. Ждёт оплаты: админ напишет.`, [back]); }
+    if (s.step === 'buy') { const o = await shop.order(u, s.id, text); await setState(chat, null); return payMenu(chat, o); }
+    if (s.step === 'card') { const [number, holder] = text.split('\n'); await shop.setCard(u, number === '0' ? '' : number, holder); }
     if (s.step === 'ticket') { await shop.ticket(u, s.kind, text); await setState(chat, null); return send(chat, 'Отправил админу.', [back]); }
     if (s.step === 'reply') await shop.reply(u, s.id, text);
     if (s.step === 'off') await shop.setOff(u, s.id, text);
@@ -104,15 +121,22 @@ export function createBot(shop, site) {
       const r = await shop.issueCode(from);
       return send(chat, r.error || `Твой код для входа: <code>${r.code}</code>\nДействует 5 минут. Никому его не говори.\nЕсли ты не входил в приложение, просто не обращай внимания.`, [back]);
     }
+    if (a === 'card') { adminOnly(); const c = await shop.config(); return ask({ step: 'card' }, `${c.card ? `Сейчас: <code>${c.card}</code> ${esc(c.holder)}\n\n` : ''}Пришли двумя строками:\nномер карты\nимя получателя\n\n0 — убрать оплату картой.`); }
+    if (a === 'orders') await shop.refreshPayments(u);
     const data2 = await shop.listFor(u);
     if (a === 'cat') return send(chat, 'Что смотрим?', [...TYPES.map((t, i) => [btn(t, 'type:' + i, 'primary')]), [btn('Всё', 'type:all', 'success')], back]);
     if (a === 'type') return listProducts(chat, 'Выбирай:', data2.products.filter((p) => p.status === 'ok' && (id === 'all' || p.type === TYPES[+id])), 'Тут пока пусто.');
     if (a === 'goods') { adminOnly(); return listProducts(chat, 'Твои товары:', data2.products.filter((p) => p.mine), 'Товаров нет.'); }
     if (a === 'review') { adminOnly(); return listProducts(chat, 'Ждут проверки:', data2.products.filter((p) => p.status === 'wait'), 'Всё проверено.'); }
     if (a === 'orders') {
-      const list = data2.orders.slice(0, 15);
-      return send(chat, list.length ? list.map((o) => `${o.done ? '✅' : '🕓'} №${o.id} ${esc(o.name)} — ${o.price} ₴ → ${esc(o.to)}${admin ? ' (@' + esc(o.user) + ')' : ''}`).join('\n') : 'Заказов нет.',
-        [...(admin ? list.filter((o) => !o.done).map((o) => [btn(`✅ Выполнен №${o.id}`, 'done:' + o.id, 'success')]) : []), back]);
+      const list = data2.orders.slice(0, 12);
+      const icon = (o) => (o.done ? '✅' : o.pay === 'paid' ? '💰' : o.pay === 'check' ? '🔎' : '🕓');
+      const rows = list.filter((o) => !o.done).flatMap((o) => {
+        if (admin && o.pay === 'paid') return [[btn(`✅ Выполнен №${o.id}`, 'done:' + o.id, 'success')]];
+        if (admin) return [[btn(`💰 Деньги пришли №${o.id}`, 'paid:' + o.id, 'primary')], ...(o.pay === 'check' ? [[btn(`❌ Не пришли №${o.id}`, 'reject:' + o.id, 'danger')]] : [])];
+        return o.pay === 'new' ? [[btn(`💳 Оплатить №${o.id}`, 'pay:' + o.id, 'primary')]] : [];
+      });
+      return send(chat, list.length ? '✅ выполнен · 💰 оплачен · 🔎 проверяется · 🕓 не оплачен\n\n' + list.map((o) => `${icon(o)} №${o.id} ${esc(o.name)} — ${o.price} ₴ → ${esc(o.to)}${admin ? ' (@' + esc(o.user) + ')' : ''}`).join('\n') : 'Заказов нет.', [...rows, back]);
     }
     if (a === 'tickets') {
       adminOnly();
@@ -127,6 +151,26 @@ export function createBot(shop, site) {
     if (a === 'bad') return ask({ step: 'ticket', kind: 'Жалоба' }, 'Что случилось? Напиши одним сообщением.');
     if (a === 'reply') { adminOnly(); return ask({ step: 'reply', id }, 'Напиши ответ.'); }
     if (a === 'done') { await shop.done(u, id); return send(chat, '✅ Заказ выполнен.', [back]); }
+    if (a === 'paid') { await shop.confirmPay(u, id); return send(chat, '💰 Оплата подтверждена.', [back]); }
+    if (a === 'reject') { await shop.rejectPay(u, id); return send(chat, 'Отклонил, покупателю написал.', [back]); }
+    if (a === 'cancel') { await shop.cancel(u, id); return send(chat, 'Заказ отменён.', [back]); }
+    if (['pay', 'pc', 'pk', 'pchk'].includes(a)) {
+      if (a === 'pchk') await shop.refreshPayments(u);
+      const o = data2.orders.find((x) => x.id === id && x.mine);
+      if (!o) throw new Fail('Заказ не найден');
+      if (a === 'pchk') {
+        const now = (await shop.listFor(u)).orders.find((x) => x.id === id);
+        return send(chat, now.pay === 'paid' ? '💰 Оплата получена.' : 'Оплаты пока не видно. Если уже оплатил, нажми ещё раз через минуту.', now.pay === 'paid' ? [back] : [[btn('🔄 Проверить', 'pchk:' + id, 'primary')], back]);
+      }
+      if (a === 'pay') return payMenu(chat, o);
+      if (a === 'pc') {
+        const c = await shop.config();
+        if (!c.card) throw new Fail('Оплата картой пока не подключена');
+        return ask({ step: 'receipt', id }, `Переведи <b>${o.price} ₴</b> на карту:\n<code>${c.card}</code>\n${esc(c.holder)}\n\nПотом пришли сюда скрин чека.`);
+      }
+      const url = await shop.cryptoPay(u, id);
+      return send(chat, `Счёт на <b>${o.price} ₴</b> в крипте. Действует час.`, [[{ text: '🪙 Оплатить', url }], [btn('🔄 Проверить оплату', 'pchk:' + id, 'primary')], back]);
+    }
     if (a === 'off') { adminOnly(); return ask({ step: 'off', id }, 'Скидка в процентах от 1 до 90. 0 — убрать.'); }
     if (a === 'pin') { adminOnly(); return ask({ step: 'pin', id }, 'Почему закрепляем? Это увидят покупатели.'); }
     if (a === 'edit') { adminOnly(); return ask({ step: 'edit', id }, 'Пришли одним сообщением три строки:\nназвание\nцена\nописание'); }
