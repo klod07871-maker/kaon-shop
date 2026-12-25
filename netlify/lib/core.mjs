@@ -251,15 +251,37 @@ export function createShop(store, env) {
     await put('ticket/' + id, { ...t, reply: text });
     await send(t.tgId, `💬 Ответ поддержки:\n${esc(text)}`);
   }
+  // ---------- verification (a check mark the admin gives to people) ----------
+  const userId = async (name) => (await get('user/' + name))?.tgId || (await get('seen/' + name))?.tgId;
+  async function seen(tgId, username) {
+    if ((await get('seen/' + username))?.tgId !== tgId) await put('seen/' + username, { tgId, username, created: Date.now() });
+  }
+  async function setVerified(u, name, value) {
+    await needAdmin(u);
+    name = uname(name);
+    const id = /^[a-z0-9_]{4,32}$/.test(name) && (await userId(name));
+    if (!id) fail('Этот человек ещё не заходил в бота. Пусть нажмёт там /start');
+    if (value) await put('verified/' + id, { id, username: name, created: Date.now() });
+    else await store.delete('verified/' + id);
+    await send(id, value ? '✅ Тебе выдали верификацию в Каон-шоп.' : 'Верификация в Каон-шоп снята.');
+  }
+  const verifiedIds = async () => new Set((await all('verified/')).map((v) => v.id));
+  async function people() {
+    const adminId = (await config()).adminId, ok = await verifiedIds(), map = new Map();
+    for (const x of [...(await all('seen/')), ...(await all('user/'))]) if (x.tgId !== adminId) map.set(x.username, x.tgId);
+    return [...map].map(([username, id]) => ({ username, verified: ok.has(id) })).sort((a, b) => Number(b.verified) - Number(a.verified) || a.username.localeCompare(b.username));
+  }
+
   async function listFor(u) {
     const admin = u ? await isAdmin(u.tgId) : false;
     const c = await config();
     const [products, orders, tickets] = await Promise.all([all('product/'), u ? all('order/') : [], u ? all('ticket/') : []]);
     const mine = (x) => admin || x.tgId === u.tgId;
+    const ok = await verifiedIds();
     return {
-      me: u ? u.username : null, admin, bot: c.bot || '', types: await types(),
+      me: u ? u.username : null, verified: !!u && ok.has(u.tgId), users: admin ? await people() : [], admin, bot: c.bot || '', types: await types(),
       pay: u ? { card: c.card || '', holder: c.holder || '', crypto: !!(env('CRYPTO_TOKEN') || c.cryptoToken) } : null,
-      products: products.filter((p) => p.status === 'ok' || admin || (u && p.owner === u.tgId)).map(({ owner, fileId, ...p }) => ({ ...p, byAdmin: owner === c.adminId, mine: !!u && owner === u.tgId })),
+      products: products.filter((p) => p.status === 'ok' || admin || (u && p.owner === u.tgId)).map(({ owner, fileId, ...p }) => ({ ...p, byAdmin: owner === c.adminId, verified: ok.has(owner), mine: !!u && owner === u.tgId })),
       orders: orders.filter(mine).map(({ tgId, invoices, payUrl, payUntil, ...o }) => ({ ...o, pay: o.pay || 'new', mine: tgId === u.tgId })),
       tickets: tickets.filter(mine).map(({ tgId, ...t }) => ({ ...t, mine: tgId === u.tgId })),
     };
@@ -321,5 +343,5 @@ export function createShop(store, env) {
     return { token: await session(user) };
   }
 
-  return { store, env, get, put, all, config, isAdmin, tg, btn, send, product, savePhoto, saveProduct, delProduct, setOff, setPin, setBadge, approve, order, done, sendReceipt, receiptData, confirmPay, rejectPay, cryptoPay, cryptoApi, refreshPayments, cancel, setCard, ticket, reply, listFor, auth, register, issueCode, verify, login, same, sha, rid, types, addType, delType };
+  return { store, env, get, put, all, config, isAdmin, tg, btn, send, product, savePhoto, saveProduct, delProduct, setOff, setPin, setBadge, approve, order, done, sendReceipt, receiptData, confirmPay, rejectPay, cryptoPay, cryptoApi, refreshPayments, cancel, setCard, ticket, reply, listFor, auth, register, issueCode, verify, login, same, sha, rid, types, addType, delType, seen, setVerified, verifiedIds, people };
 }

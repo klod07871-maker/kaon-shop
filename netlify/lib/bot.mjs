@@ -6,18 +6,23 @@ export function createBot(shop, site) {
   const back = [btn('⬅️ Меню', 'menu')];
 
   async function menu(chat, u) {
-    const rows = [
-      [btn('🛍 Каталог', 'cat', 'primary')],
-      [btn('🔑 Войти в приложение', 'code', 'success')],
-      [btn('📦 Мои заказы', 'orders'), btn('💬 Поддержка', 'sup')],
-      [btn('⚠️ Пожаловаться', 'bad', 'danger'), btn('➕ Выставить своё', 'add')],
+    let rows = [
+      [btn('🛒 Купить товары', 'cat', 'success')],
+      [btn('📦 Мои заказы', 'orders', 'primary'), btn('💬 Помощь', 'sup')],
+      [btn('➕ Продать своё', 'add'), btn('⚠️ Жалоба', 'bad', 'danger')],
+      [btn('🔑 Код для входа в приложение', 'code', 'primary')],
     ];
-    if (await shop.isAdmin(u.tgId)) {
-      rows.length = 0;
-      rows.push([btn('➕ Выставить товар', 'add', 'success')], [btn('🛠 Мои товары', 'goods', 'primary'), btn('🧾 Заказы', 'orders', 'primary')],
-        [btn('✉️ Обращения', 'tickets'), btn('🕓 На проверке', 'review')], [btn('💳 Реквизиты', 'card', 'primary'), btn('🗂 Типы', 'types', 'primary')], [btn('🛍 Витрина', 'cat'), btn('🔑 Код в приложение', 'code', 'success')]);
-    }
-    await send(chat, '<b>Каон-шоп</b>\nPremium, звёзды, подарки и боты.', rows);
+    const admin = await shop.isAdmin(u.tgId);
+    if (admin) rows = [
+      [btn('🛒 Купить товары', 'cat', 'success')],
+      [btn('➕ Выставить товар', 'add', 'success'), btn('🛠 Мои товары', 'goods', 'primary')],
+      [btn('🧾 Заказы', 'orders', 'primary'), btn('✉️ Обращения', 'tickets', 'primary')],
+      [btn('✅ Верификация', 'ver', 'primary'), btn('🕓 На проверке', 'review')],
+      [btn('💳 Реквизиты', 'card'), btn('🗂 Типы', 'types')],
+      [btn('🔑 Код для входа в приложение', 'code')],
+    ];
+    const mark = !admin && (await shop.verifiedIds()).has(u.tgId) ? '\n✅ Ты верифицирован' : '';
+    await send(chat, '<b>Каон-шоп</b>\nPremium, звёзды, подарки и боты.' + mark, rows);
   }
   const label = (p) => `${p.pin ? '📌 ' : ''}${p.badge ? BADGES[p.badge].split(' ')[0] + ' ' : ''}${p.name} — ${price(p)} ₴${p.off ? ` (−${p.off}%)` : ''}`;
   async function listProducts(chat, title, items, empty) {
@@ -29,7 +34,7 @@ export function createBot(shop, site) {
     const p = await shop.product(id);
     const admin = await shop.isAdmin(u.tgId), mine = p.owner === u.tgId, c = await shop.config();
     if (p.status !== 'ok' && !admin && !mine) throw new Fail('Товар на проверке');
-    const text = [p.owner === c.adminId ? '👑 <b>ADMINS</b>' : `Продавец: @${esc(p.ownerName)}`, p.badge ? `<b>${BADGES[p.badge]}</b>` : '',
+    const text = [p.owner === c.adminId ? '👑 <b>ADMINS</b>' : `Продавец: @${esc(p.ownerName)}${(await shop.verifiedIds()).has(p.owner) ? ' ✅' : ''}`, p.badge ? `<b>${BADGES[p.badge]}</b>` : '',
       `<b>${esc(p.name)}</b>  ·  ${p.type}`, p.off ? `<s>${p.price} ₴</s> <b>${price(p)} ₴</b> (−${p.off}%)` : `<b>${p.price} ₴</b>`,
       p.pin ? `📌 <i>${esc(p.pin)}</i>` : '', '', esc(p.desc), p.status === 'wait' ? '\n🕓 На проверке' : ''].filter((x, i) => x || i === 5).join('\n');
     const rows = [];
@@ -95,6 +100,13 @@ export function createBot(shop, site) {
     }
     if (!text) return send(chat, 'Нужен текст.');
     if (s.step === 'buy') { const o = await shop.order(u, s.id, text); await setState(chat, null); return payMenu(chat, o); }
+    if (s.step === 'ver') {
+      const name = text.replace(/^@/, '').toLowerCase(), found = (await shop.people()).find((x) => x.username === name);
+      if (!found) return send(chat, 'Не нашёл такого. Пусть человек нажмёт /start в боте, потом пришли @username ещё раз.', [back]);
+      await setState(chat, null);
+      return send(chat, `@${name}: ${found.verified ? '✅ верифицирован' : 'без верификации'}`,
+        [[found.verified ? btn('Снять верификацию', `vset:${name}:0`, 'danger') : btn('✅ Выдать верификацию', `vset:${name}:1`, 'success')], back]);
+    }
     if (s.step === 'newtype') await shop.addType(u, text);
     if (s.step === 'card') { const [number, holder] = text.split('\n'); await shop.setCard(u, number === '0' ? '' : number, holder); }
     if (s.step === 'ticket') { await shop.ticket(u, s.kind, text); await setState(chat, null); return send(chat, 'Отправил админу.', [back]); }
@@ -151,6 +163,12 @@ export function createBot(shop, site) {
       if (!data2.types.includes(id)) throw new Fail('Такого типа больше нет');
       return ask({ step: 'add', field: 'name', data: { type: id } }, ASK.name);
     }
+    if (a === 'ver') {
+      adminOnly();
+      const ok = (await shop.people()).filter((x) => x.verified);
+      return ask({ step: 'ver' }, (ok.length ? 'Верифицированы:\n' + ok.slice(0, 50).map((x) => '✅ @' + esc(x.username)).join('\n') + '\n\n' : '') + 'Пришли @username, кому выдать или снять.');
+    }
+    if (a === 'vset') { await shop.setVerified(u, id, arg === '1'); return send(chat, arg === '1' ? '✅ Выдал.' : 'Снял.', [back]); }
     if (a === 'types' || a === 'deltype') {
       adminOnly();
       if (a === 'deltype') await shop.delType(u, id);
@@ -202,6 +220,7 @@ export function createBot(shop, site) {
     if (!msg || !from || msg.chat.type !== 'private') return;
     const chat = msg.chat.id, u = { tgId: from.id, username: (from.username || 'id' + from.id).toLowerCase() };
     try {
+      if (from.username) await shop.seen(from.id, from.username.toLowerCase());
       if (q) { await tg('answerCallbackQuery', { callback_query_id: q.id }); return await press(chat, u, from, q.data); }
       const text = (msg.text || '').trim();
       if (text.startsWith('/admin')) {
