@@ -267,8 +267,8 @@ export function createShop(store, env) {
   }
   const verifiedIds = async () => new Set((await all('verified/')).map((v) => v.id));
   async function people() {
-    const adminId = (await config()).adminId, ok = await verifiedIds(), map = new Map();
-    for (const x of [...(await all('seen/')), ...(await all('user/'))]) if (x.tgId !== adminId) map.set(x.username, x.tgId);
+    const ok = await verifiedIds(), map = new Map();
+    for (const x of [...(await all('seen/')), ...(await all('user/'))]) map.set(x.username, x.tgId);
     return [...map].map(([username, id]) => ({ username, verified: ok.has(id) })).sort((a, b) => Number(b.verified) - Number(a.verified) || a.username.localeCompare(b.username));
   }
 

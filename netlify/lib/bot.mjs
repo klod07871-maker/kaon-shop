@@ -21,7 +21,7 @@ export function createBot(shop, site) {
       [btn('💳 Реквизиты', 'card'), btn('🗂 Типы', 'types')],
       [btn('🔑 Код для входа в приложение', 'code')],
     ];
-    const mark = !admin && (await shop.verifiedIds()).has(u.tgId) ? '\n✅ Ты верифицирован' : '';
+    const mark = (await shop.verifiedIds()).has(u.tgId) ? '\n✅ Ты верифицирован' : '';
     await send(chat, '<b>Каон-шоп</b>\nPremium, звёзды, подарки и боты.' + mark, rows);
   }
   const label = (p) => `${p.pin ? '📌 ' : ''}${p.badge ? BADGES[p.badge].split(' ')[0] + ' ' : ''}${p.name} — ${price(p)} ₴${p.off ? ` (−${p.off}%)` : ''}`;
@@ -34,7 +34,7 @@ export function createBot(shop, site) {
     const p = await shop.product(id);
     const admin = await shop.isAdmin(u.tgId), mine = p.owner === u.tgId, c = await shop.config();
     if (p.status !== 'ok' && !admin && !mine) throw new Fail('Товар на проверке');
-    const text = [p.owner === c.adminId ? '👑 <b>ADMINS</b>' : `Продавец: @${esc(p.ownerName)}${(await shop.verifiedIds()).has(p.owner) ? ' ✅' : ''}`, p.badge ? `<b>${BADGES[p.badge]}</b>` : '',
+    const text = [p.owner === c.adminId ? `👑 <b>ADMINS</b>${(await shop.verifiedIds()).has(p.owner) ? ' ✅' : ''}` : `Продавец: @${esc(p.ownerName)}${(await shop.verifiedIds()).has(p.owner) ? ' ✅' : ''}`, p.badge ? `<b>${BADGES[p.badge]}</b>` : '',
       `<b>${esc(p.name)}</b>  ·  ${p.type}`, p.off ? `<s>${p.price} ₴</s> <b>${price(p)} ₴</b> (−${p.off}%)` : `<b>${p.price} ₴</b>`,
       p.pin ? `📌 <i>${esc(p.pin)}</i>` : '', '', esc(p.desc), p.status === 'wait' ? '\n🕓 На проверке' : ''].filter((x, i) => x || i === 5).join('\n');
     const rows = [];
