@@ -33,7 +33,7 @@ export function createBot(shop, site) {
       `<b>${esc(p.name)}</b>  ·  ${p.type}`, p.off ? `<s>${p.price} ₴</s> <b>${price(p)} ₴</b> (−${p.off}%)` : `<b>${p.price} ₴</b>`,
       p.pin ? `📌 <i>${esc(p.pin)}</i>` : '', '', esc(p.desc), p.status === 'wait' ? '\n🕓 На проверке' : ''].filter((x, i) => x || i === 5).join('\n');
     const rows = [];
-    if (p.status === 'ok' && !mine) rows.push([btn('🛒 Купить', 'buy:' + id, 'success')]);
+    if (p.status === 'ok' && (!mine || admin)) rows.push([btn('🛒 Купить', 'buy:' + id, 'success')]);
     if (admin) {
       if (p.status === 'wait') rows.push([btn('✅ Одобрить', 'ok:' + id, 'success')]);
       rows.push([btn('✏️ Изменить', 'edit:' + id), btn('％ Скидка', 'off:' + id, 'primary')],
@@ -133,11 +133,12 @@ export function createBot(shop, site) {
       const list = data2.orders.slice(0, 12);
       const icon = (o) => (o.done ? '✅' : o.pay === 'paid' ? '💰' : o.pay === 'check' ? '🔎' : '🕓');
       const rows = list.filter((o) => !o.done).flatMap((o) => {
+        const self = admin && o.mine && o.pay === 'new' ? [[btn(`💳 Оплатить №${o.id}`, 'pay:' + o.id, 'primary')]] : [];
         if (admin && o.pay === 'paid') return [[btn(`✅ Выполнен №${o.id}`, 'done:' + o.id, 'success')]];
-        if (admin) return [[btn(`💰 Деньги пришли №${o.id}`, 'paid:' + o.id, 'primary')], ...(o.pay === 'check' ? [[btn(`❌ Не пришли №${o.id}`, 'reject:' + o.id, 'danger')]] : [])];
+        if (admin) return [...self, [btn(`💰 Деньги пришли №${o.id}`, 'paid:' + o.id, 'primary')], ...(o.pay === 'check' ? [[btn(`❌ Не пришли №${o.id}`, 'reject:' + o.id, 'danger')]] : [])];
         return o.pay === 'new' ? [[btn(`💳 Оплатить №${o.id}`, 'pay:' + o.id, 'primary')]] : [];
       });
-      return send(chat, list.length ? '✅ выполнен · 💰 оплачен · 🔎 проверяется · 🕓 не оплачен\n\n' + list.map((o) => `${icon(o)} №${o.id} ${esc(o.name)} — ${o.price} ₴ → ${esc(o.to)}${admin ? ' (@' + esc(o.user) + ')' : ''}`).join('\n') : 'Заказов нет.', [...rows, back]);
+      return send(chat, list.length ? '✅ выполнен · 💰 оплачен · 🔎 проверяется · 🕓 не оплачен\n\n' + list.map((o) => `${icon(o)} №${o.id} ${o.test ? '🧪 ' : ''}${esc(o.name)} — ${o.price} ₴ → ${esc(o.to)}${admin ? ' (@' + esc(o.user) + ')' : ''}`).join('\n') : 'Заказов нет.', [...rows, back]);
     }
     if (a === 'tickets') {
       adminOnly();

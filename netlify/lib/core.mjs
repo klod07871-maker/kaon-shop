@@ -111,7 +111,7 @@ export function createShop(store, env) {
   const getOrder = async (id) => (/^[a-f0-9]{8}$/.test(id) && (await get('order/' + id))) || fail('Заказ не найден');
   const myOrder = async (u, id) => { const o = await getOrder(id); if (o.tgId !== u.tgId && !(await isAdmin(u.tgId))) fail('Это не твой заказ'); return o; };
   const save = async (o) => { await put('order/' + o.id, o); return o; };
-  const line = (o) => `<b>${esc(o.name)}</b> — ${o.price} ₴ (№${o.id})\nОт @${esc(o.user)}, кому ${esc(o.to)}`;
+  const line = (o) => `${o.test ? '🧪 ТЕСТ\n' : ''}<b>${esc(o.name)}</b> — ${o.price} ₴ (№${o.id})\nОт @${esc(o.user)}, кому ${esc(o.to)}`;
 
   async function cryptoApi(method, body, token) {
     token = token || env('CRYPTO_TOKEN') || (await config()).cryptoToken;
@@ -128,10 +128,12 @@ export function createShop(store, env) {
   async function order(u, id, to) {
     const p = await product(id);
     to = String(to || '').trim();
-    if (p.status !== 'ok' || p.owner === u.tgId) fail('Этот товар купить нельзя');
+    // the admin may buy their own goods to try the whole flow; such orders are marked as test
+    const test = await isAdmin(u.tgId);
+    if (p.status !== 'ok' || (p.owner === u.tgId && !test)) fail('Этот товар купить нельзя');
     if (!/^@[A-Za-z0-9_]{4,32}$/.test(to)) fail('Впиши @username получателя');
     if ((await all('order/')).filter((o) => o.tgId === u.tgId && !o.done && (o.pay || 'new') === 'new').length >= 5) fail('Сначала оплати или отмени прошлые заказы');
-    const o = await save({ id: rid(4), tgId: u.tgId, user: u.username, name: p.name, price: price(p), to, pay: 'new', done: false, created: Date.now() });
+    const o = await save({ id: rid(4), tgId: u.tgId, user: u.username, name: p.name, price: price(p), to, pay: 'new', done: false, created: Date.now(), ...(test ? { test: true } : {}) });
     await tellAdmin(`🧾 Новый заказ (ещё не оплачен)\n${line(o)}`);
     return o;
   }
