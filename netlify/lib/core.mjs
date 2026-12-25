@@ -43,6 +43,26 @@ export function createShop(store, env) {
   const product = async (id) => (/^[a-f0-9]{12}$/.test(id) && (await get('product/' + id))) || fail('Товар не найден');
   const own = async (u, p) => p.owner === u.tgId || (await isAdmin(u.tgId));
   const needAdmin = async (u) => { if (!(await isAdmin(u.tgId))) fail('Только для админа'); };
+
+  // ---------- product types: built-in ones plus the admin's own ----------
+  const types = async () => [...TYPES, ...((await config()).types || [])];
+  async function addType(u, name) {
+    await needAdmin(u);
+    name = String(name || '').trim().replace(/\s+/g, ' ');
+    if (!/^[\p{L}\p{N} .+-]{2,20}$/u.test(name) || /^\d+$/.test(name) || ['все', 'всё', 'all'].includes(name.toLowerCase())) fail('Название от 2 до 20 символов: буквы, цифры, пробел');
+    const list = await types();
+    if (list.some((t) => t.toLowerCase() === name.toLowerCase())) fail('Такой тип уже есть');
+    if (list.length >= 16) fail('Слишком много типов');
+    const c = await config();
+    await put('config', { ...c, types: [...(c.types || []), name] });
+  }
+  async function delType(u, name) {
+    await needAdmin(u);
+    if (TYPES.includes(name)) fail('Основные типы удалить нельзя');
+    if ((await all('product/')).some((p) => p.type === name)) fail('Сначала удали товары этого типа');
+    const c = await config();
+    await put('config', { ...c, types: (c.types || []).filter((t) => t !== name) });
+  }
   const savePhoto = async (bytes) => {
     if (bytes.byteLength > 900_000) fail('Фото слишком большое');
     const id = rid();
@@ -56,7 +76,7 @@ export function createShop(store, env) {
     if (old && !(await own(u, old))) fail('Это не твой товар');
     const name = String(d.name || '').trim().slice(0, 60), desc = String(d.desc || '').trim().slice(0, 600), cost = Math.round(Number(d.price));
     const type = old ? old.type : d.type;
-    if (!TYPES.includes(type) || !name || !desc || !(cost > 0 && cost < 10_000_000)) fail('Заполни название, цену и описание');
+    if (!(await types()).includes(type) || !name || !desc || !(cost > 0 && cost < 10_000_000)) fail('Заполни название, цену и описание');
     const photo = d.photoBytes ? await savePhoto(d.photoBytes) : old?.photo;
     if (!photo) fail('Добавь фото');
     if (!old && !admin && (await all('product/')).filter((p) => p.owner === u.tgId && p.status === 'wait').length >= 5) fail('Уже 5 товаров на проверке');
@@ -235,7 +255,7 @@ export function createShop(store, env) {
     const [products, orders, tickets] = await Promise.all([all('product/'), u ? all('order/') : [], u ? all('ticket/') : []]);
     const mine = (x) => admin || x.tgId === u.tgId;
     return {
-      me: u ? u.username : null, admin, bot: c.bot || '',
+      me: u ? u.username : null, admin, bot: c.bot || '', types: await types(),
       pay: u ? { card: c.card || '', holder: c.holder || '', crypto: !!(env('CRYPTO_TOKEN') || c.cryptoToken) } : null,
       products: products.filter((p) => p.status === 'ok' || admin || (u && p.owner === u.tgId)).map(({ owner, fileId, ...p }) => ({ ...p, byAdmin: owner === c.adminId, mine: !!u && owner === u.tgId })),
       orders: orders.filter(mine).map(({ tgId, invoices, payUrl, payUntil, ...o }) => ({ ...o, pay: o.pay || 'new', mine: tgId === u.tgId })),
@@ -299,5 +319,5 @@ export function createShop(store, env) {
     return { token: await session(user) };
   }
 
-  return { store, env, get, put, all, config, isAdmin, tg, btn, send, product, savePhoto, saveProduct, delProduct, setOff, setPin, setBadge, approve, order, done, sendReceipt, receiptData, confirmPay, rejectPay, cryptoPay, cryptoApi, refreshPayments, cancel, setCard, ticket, reply, listFor, auth, register, issueCode, verify, login, same, sha, rid };
+  return { store, env, get, put, all, config, isAdmin, tg, btn, send, product, savePhoto, saveProduct, delProduct, setOff, setPin, setBadge, approve, order, done, sendReceipt, receiptData, confirmPay, rejectPay, cryptoPay, cryptoApi, refreshPayments, cancel, setCard, ticket, reply, listFor, auth, register, issueCode, verify, login, same, sha, rid, types, addType, delType };
 }

@@ -15,7 +15,7 @@ export function createBot(shop, site) {
     if (await shop.isAdmin(u.tgId)) {
       rows.length = 0;
       rows.push([btn('➕ Выставить товар', 'add', 'success')], [btn('🛠 Мои товары', 'goods', 'primary'), btn('🧾 Заказы', 'orders', 'primary')],
-        [btn('✉️ Обращения', 'tickets'), btn('🕓 На проверке', 'review')], [btn('💳 Реквизиты', 'card', 'primary')], [btn('🛍 Витрина', 'cat'), btn('🔑 Код в приложение', 'code', 'success')]);
+        [btn('✉️ Обращения', 'tickets'), btn('🕓 На проверке', 'review')], [btn('💳 Реквизиты', 'card', 'primary'), btn('🗂 Типы', 'types', 'primary')], [btn('🛍 Витрина', 'cat'), btn('🔑 Код в приложение', 'code', 'success')]);
     }
     await send(chat, '<b>Каон-шоп</b>\nPremium, звёзды, подарки и боты.', rows);
   }
@@ -95,6 +95,7 @@ export function createBot(shop, site) {
     }
     if (!text) return send(chat, 'Нужен текст.');
     if (s.step === 'buy') { const o = await shop.order(u, s.id, text); await setState(chat, null); return payMenu(chat, o); }
+    if (s.step === 'newtype') await shop.addType(u, text);
     if (s.step === 'card') { const [number, holder] = text.split('\n'); await shop.setCard(u, number === '0' ? '' : number, holder); }
     if (s.step === 'ticket') { await shop.ticket(u, s.kind, text); await setState(chat, null); return send(chat, 'Отправил админу.', [back]); }
     if (s.step === 'reply') await shop.reply(u, s.id, text);
@@ -124,8 +125,8 @@ export function createBot(shop, site) {
     if (a === 'card') { adminOnly(); const c = await shop.config(); return ask({ step: 'card' }, `${c.card ? `Сейчас: <code>${c.card}</code> ${esc(c.holder)}\n\n` : ''}Пришли двумя строками:\nномер карты\nимя получателя\n\n0 — убрать оплату картой.`); }
     if (a === 'orders') await shop.refreshPayments(u);
     const data2 = await shop.listFor(u);
-    if (a === 'cat') return send(chat, 'Что смотрим?', [...TYPES.map((t, i) => [btn(t, 'type:' + i, 'primary')]), [btn('Всё', 'type:all', 'success')], back]);
-    if (a === 'type') return listProducts(chat, 'Выбирай:', data2.products.filter((p) => p.status === 'ok' && (id === 'all' || p.type === TYPES[+id])), 'Тут пока пусто.');
+    if (a === 'cat') return send(chat, 'Что смотрим?', [...data2.types.map((t) => [btn(t, 'type:' + t, 'primary')]), [btn('Всё', 'type:all', 'success')], back]);
+    if (a === 'type') return listProducts(chat, 'Выбирай:', data2.products.filter((p) => p.status === 'ok' && (id === 'all' || p.type === id)), 'Тут пока пусто.');
     if (a === 'goods') { adminOnly(); return listProducts(chat, 'Твои товары:', data2.products.filter((p) => p.mine), 'Товаров нет.'); }
     if (a === 'review') { adminOnly(); return listProducts(chat, 'Ждут проверки:', data2.products.filter((p) => p.status === 'wait'), 'Всё проверено.'); }
     if (a === 'orders') {
@@ -144,8 +145,19 @@ export function createBot(shop, site) {
       return send(chat, list.length ? list.map((t) => `#${t.id} ${t.kind} от @${esc(t.user)}:\n${esc(t.text)}`).join('\n\n') : 'Открытых обращений нет.',
         [...list.map((t) => [btn(`Ответить #${t.id}`, 'reply:' + t.id, 'primary')]), back]);
     }
-    if (a === 'add') return send(chat, 'Что выставляем?', [...TYPES.map((t, i) => [btn(t, 'new:' + i, 'primary')]), back]);
-    if (a === 'new') return ask({ step: 'add', field: 'name', data: { type: TYPES[+id] } }, ASK.name);
+    if (a === 'add') return send(chat, 'Что выставляем?', [...data2.types.map((t) => [btn(t, 'new:' + t, 'primary')]), back]);
+    if (a === 'new') {
+      if (!data2.types.includes(id)) throw new Fail('Такого типа больше нет');
+      return ask({ step: 'add', field: 'name', data: { type: id } }, ASK.name);
+    }
+    if (a === 'types' || a === 'deltype') {
+      adminOnly();
+      if (a === 'deltype') await shop.delType(u, id);
+      const list = await shop.types();
+      return send(chat, 'Типы товаров:\n' + list.map((t) => '• ' + esc(t)).join('\n'), [
+        [btn('➕ Новый тип', 'newtype', 'success')], ...list.filter((t) => !TYPES.includes(t)).map((t) => [btn('🗑 ' + t, 'deltype:' + t, 'danger')]), back]);
+    }
+    if (a === 'newtype') { adminOnly(); return ask({ step: 'newtype' }, 'Как назвать новый тип?'); }
     if (a === 'buy') return ask({ step: 'buy', id }, 'Кому отправить? Напиши @username.');
     if (a === 'sup') return ask({ step: 'ticket', kind: 'Поддержка' }, 'Напиши вопрос одним сообщением.');
     if (a === 'bad') return ask({ step: 'ticket', kind: 'Жалоба' }, 'Что случилось? Напиши одним сообщением.');
