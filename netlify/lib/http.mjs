@@ -66,6 +66,10 @@ export async function handle(req, shop, site) {
     else if (a === 'reject') await shop.rejectPay(u, d.id);
     else if (a === 'crypto') extra = { payUrl: await shop.cryptoPay(u, d.id) };
     else if (a === 'cancel') await shop.cancel(u, d.id);
+    else if (a === 'opencase') extra = { result: await shop.cases.open(u, d.id) };
+    else if (a === 'claim') await shop.cases.claim(u, d.id);
+    else if (a === 'give') await shop.cases.give(u, d.id);
+    else if (a === 'odds') await shop.cases.setOdds(u, d.id, d.weights);
     else if (a === 'setverified') await shop.setVerified(u, d.username, !!d.value);
     else if (a === 'addtype') await shop.addType(u, d.name);
     else if (a === 'deltype') await shop.delType(u, d.name);

@@ -1,4 +1,5 @@
-import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { randomBytes, randomInt, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
+import { createCases } from './cases.mjs';
 
 export const TYPES = ['Премиум', 'Звёзды', 'Подарок', 'Бот'];
 export const BADGES = { new: '🟢 NEW', hot: '🔴 ВАЖНОЕ', hit: '🟡 ХИТ' };
@@ -13,7 +14,7 @@ export const esc = (s) => String(s ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp
 export const price = (p) => Math.max(1, Math.round((p.price * (100 - (p.off || 0))) / 100));
 const uname = (u) => String(u || '').trim().replace(/^@/, '').toLowerCase();
 
-export function createShop(store, env) {
+export function createShop(store, env, random = randomInt) {
   const get = (k) => store.get(k, { type: 'json' });
   const put = (k, v) => store.setJSON(k, v);
   const all = async (prefix) => {
@@ -38,6 +39,8 @@ export function createShop(store, env) {
   const btn = (text, data, style) => ({ text, callback_data: data, ...(style ? { style } : {}) });
   const send = (chat, text, rows) => tg('sendMessage', { chat_id: chat, text, parse_mode: 'HTML', ...(rows ? { reply_markup: { inline_keyboard: rows } } : {}) });
   const tellAdmin = async (text, rows) => { const c = await config(); if (c.adminId) await send(c.adminId, text, rows); };
+
+  const cases = createCases({ store, get, put, all, rid, isAdmin, send, tellAdmin, btn, random });
 
   // ---------- shared actions (app and bot) ----------
   const product = async (id) => (/^[a-f0-9]{12}$/.test(id) && (await get('product/' + id))) || fail('Товар не найден');
@@ -133,7 +136,7 @@ export function createShop(store, env) {
     if (p.status !== 'ok' || (p.owner === u.tgId && !test)) fail('Этот товар купить нельзя');
     if (!/^@[A-Za-z0-9_]{4,32}$/.test(to)) fail('Впиши @username получателя');
     if ((await all('order/')).filter((o) => o.tgId === u.tgId && !o.done && (o.pay || 'new') === 'new').length >= 5) fail('Сначала оплати или отмени прошлые заказы');
-    const o = await save({ id: rid(4), tgId: u.tgId, user: u.username, name: p.name, price: price(p), to, pay: 'new', done: false, created: Date.now(), ...(test ? { test: true } : {}) });
+    const o = await save({ id: rid(4), tgId: u.tgId, user: u.username, name: p.name, price: price(p), seller: p.owner, to, pay: 'new', done: false, created: Date.now(), ...(test ? { test: true } : {}) });
     await tellAdmin(`🧾 Новый заказ (ещё не оплачен)\n${line(o)}`);
     return o;
   }
@@ -223,6 +226,7 @@ export function createShop(store, env) {
     const o = await getOrder(id);
     if (o.done) return;
     if (o.pay !== 'paid') fail('Сначала подтверди оплату');
+    await cases.reward(o);
     await save({ ...o, done: true });
     await send(o.tgId, `✅ Заказ «${esc(o.name)}» выполнен.`);
   }
@@ -282,8 +286,9 @@ export function createShop(store, env) {
       me: u ? u.username : null, verified: !!u && ok.has(u.tgId), users: admin ? await people() : [], admin, bot: c.bot || '', types: await types(),
       pay: u ? { card: c.card || '', holder: c.holder || '', crypto: !!(env('CRYPTO_TOKEN') || c.cryptoToken) } : null,
       products: products.filter((p) => p.status === 'ok' || admin || (u && p.owner === u.tgId)).map(({ owner, fileId, ...p }) => ({ ...p, byAdmin: owner === c.adminId, verified: ok.has(owner), mine: !!u && owner === u.tgId })),
-      orders: orders.filter(mine).map(({ tgId, invoices, payUrl, payUntil, ...o }) => ({ ...o, pay: o.pay || 'new', mine: tgId === u.tgId })),
+      orders: orders.filter(mine).map(({ tgId, seller, invoices, payUrl, payUntil, ...o }) => ({ ...o, pay: o.pay || 'new', mine: tgId === u.tgId })),
       tickets: tickets.filter(mine).map(({ tgId, ...t }) => ({ ...t, mine: tgId === u.tgId })),
+      ...(await cases.view(u)),
     };
   }
 
@@ -343,5 +348,5 @@ export function createShop(store, env) {
     return { token: await session(user) };
   }
 
-  return { store, env, get, put, all, config, isAdmin, tg, btn, send, product, savePhoto, saveProduct, delProduct, setOff, setPin, setBadge, approve, order, done, sendReceipt, receiptData, confirmPay, rejectPay, cryptoPay, cryptoApi, refreshPayments, cancel, setCard, ticket, reply, listFor, auth, register, issueCode, verify, login, same, sha, rid, types, addType, delType, seen, setVerified, verifiedIds, people };
+  return { cases, store, env, get, put, all, config, isAdmin, tg, btn, send, product, savePhoto, saveProduct, delProduct, setOff, setPin, setBadge, approve, order, done, sendReceipt, receiptData, confirmPay, rejectPay, cryptoPay, cryptoApi, refreshPayments, cancel, setCard, ticket, reply, listFor, auth, register, issueCode, verify, login, same, sha, rid, types, addType, delType, seen, setVerified, verifiedIds, people };
 }

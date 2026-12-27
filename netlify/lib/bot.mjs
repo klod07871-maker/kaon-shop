@@ -181,6 +181,7 @@ export function createBot(shop, site) {
     if (a === 'sup') return ask({ step: 'ticket', kind: 'Поддержка' }, 'Напиши вопрос одним сообщением.');
     if (a === 'bad') return ask({ step: 'ticket', kind: 'Жалоба' }, 'Что случилось? Напиши одним сообщением.');
     if (a === 'reply') { adminOnly(); return ask({ step: 'reply', id }, 'Напиши ответ.'); }
+    if (a === 'wdone') { await shop.cases.give(u, id); return send(chat, '✅ Отметил, приз выдан.', [back]); }
     if (a === 'done') { await shop.done(u, id); return send(chat, '✅ Заказ выполнен.', [back]); }
     if (a === 'paid') { await shop.confirmPay(u, id); return send(chat, '💰 Оплата подтверждена.', [back]); }
     if (a === 'reject') { await shop.rejectPay(u, id); return send(chat, 'Отклонил, покупателю написал.', [back]); }
